@@ -549,6 +549,46 @@ com a saída do `i2c`.
 
 ---
 
+### 2026-11-30 — SDA/SCL trocados, GPIO7 preso e a mão numa ESP32 sem PCA9685
+
+**Alvo:** fazer o PCA9685 responder depois da solda definitiva. Como ele
+continuou mudo, tirar o I2C do caminho: os 8 servos direto numa ESP32 DevKit V1,
+com a alimentação deles separada.
+
+**Previsão:** se a solda tivesse só invertido SDA e SCL, trocar os pinos no
+código resolveria. A ESP32 tem 16 canais de LEDC, sobra para 8 servos.
+
+**O que foi feito:**
+
+- SDA passou ao GPIO7 e SCL ao GPIO6 na C3.
+- O `i2c` ganhou o teste de linha presa e de curto: puxa cada linha a 0 em
+  dreno aberto e lê as duas.
+- Variante `amazing_esp32` (`AMZ_SAIDA_DIRETA=1`): pulso no LEDC, 16 bits, nos
+  GPIO 16, 17, 18, 19, 21, 22, 23 e 25; MyoWare no GPIO34. Ver
+  [docs/08](docs/08-amazing-hand.md#variante-sem-pca9685-esp32-devkit-v1-30112026).
+- `usParaDuty` na lógica pura, com 3 verificações novas no autoteste.
+
+**Medido:**
+
+- C3 (COM5), pinos trocados: timeout nas duas orientações, como antes. Teste
+  novo: **GPIO7 puxado a 0 continua lendo 1**; GPIO6 desce e lê 0; sem curto
+  entre os dois.
+- ESP32 DevKit V1 (COM4), placa sem nada ligado:
+  - autoteste **135 de 135**; filtro completo a 3,6 µs por amostra;
+  - boot com os 8 servos "sem pulso (solto)" e Wi-Fi `LimbIA-mao` no ar;
+  - `servo 0 30` acorda só o GPIO16, que chega a curso 30 (120° absolutos).
+    O pulso no pino não foi medido: não havia osciloscópio nem servo ligado.
+
+**Divergência:** a troca de pinos não resolveu, porque o defeito não era a
+ordem. Algo segura o GPIO7 da C3 no nível alto com força maior que a de um
+pull-up: solda encostando no 3V3/5 V, ou o pino queimado.
+
+**Decisão:** a bancada passa para a ESP32 DevKit V1 sem PCA9685. A variante da
+C3 com PCA continua compilando. Na ESP32, **compila e a lógica foi medida**;
+nenhum servo foi ligado nela ainda.
+
+---
+
 ### Próxima entrada esperada — Ensaio 1: um dedo, um motor
 
 **Alvo previsto:** montar um dedo com um motor DC no L293D e um ACS712 em série,

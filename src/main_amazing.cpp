@@ -49,13 +49,21 @@
 //    raw / env / auto  tipo de saida do MyoWare
 //    i2c               diagnostico do barramento e nova tentativa no PCA
 //    t                 liga/desliga as linhas do Serial Plotter
+//
+//  Variante amazing_esp32 (AMZ_SAIDA_DIRETA=1): ESP32 DevKit V1 sem
+//  PCA9685. O pulso sai do LEDC direto nos pinos (config_amazing.h); no
+//  boot os pinos ficam em 0, sem pulso - o mesmo "full off". Sem I2C, o
+//  comando `i2c` nao existe nela.
 // =====================================================================
-#include <Adafruit_PWMServoDriver.h>
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include "config_amazing.h"
+#if !AMZ_SAIDA_DIRETA
+#include <Adafruit_PWMServoDriver.h>
 #include <Wire.h>
+#endif
 #include <limbia_emg.h>
 #include <limbia_paralelo.h>
 #include <limbia_sinal.h>
@@ -361,9 +369,14 @@ static void tarefaEmg(void*) {
 //     move esta olhando a mao.
 //  No boot ninguem se move: os servos ficam sem pulso ate alguem pedir.
 // =====================================================================
+#if AMZ_SAIDA_DIRETA
+static const uint8_t PINO_SERVO[N_SERVOS] = AMZ_PINOS_SERVO;
+static uint8_t ledcLigado                 = 0;  // bit c = canal LEDC c ja configurado
+#else
 static Adafruit_PWMServoDriver pca(AMZ_PCA_ENDERECO);
-static bool pcaOk       = false;
-static uint8_t comPulso = 0;  // bit s = servo s recebendo pulso; 0 = solto
+#endif
+static bool saidaOk     = false;  // PCA9685 respondendo, ou LEDC pronto
+static uint8_t comPulso = 0;      // bit s = servo s recebendo pulso; 0 = solto
 static DedoParalelo dedos[AMZ_N_DEDOS];
 static uint8_t mascaraDedos = (1u << AMZ_N_DEDOS) - 1;
 static LimitesParalelo limites;
@@ -389,7 +402,19 @@ static float grausServo(uint8_t s, float curso) {
 
 static void escreveServo(uint8_t s) {
   const float us = servoGrausParaUs(grausServo(s, cursoAtual[s]), AMZ_US_EM_0, AMZ_US_EM_180);
+#if AMZ_SAIDA_DIRETA
+  // O canal LEDC so e ligado ao pino quando o servo acorda: ate la o pino
+  // fica em 0 e o servo, solto.
+  const uint8_t c = canalServo(s);
+  if (!(ledcLigado & (1u << c))) {
+    ledcSetup(c, AMZ_PWM_HZ, AMZ_LEDC_BITS);
+    ledcAttachPin(PINO_SERVO[c], c);
+    ledcLigado |= (uint8_t)(1u << c);
+  }
+  ledcWrite(c, usParaDuty(us, AMZ_PWM_HZ, AMZ_LEDC_BITS));
+#else
   pca.setPWM(canalServo(s), 0, usParaTicksPca(us, AMZ_PWM_HZ));
+#endif
 }
 
 static bool servoAtivo(uint8_t s) {
@@ -400,7 +425,19 @@ static bool temPulso(uint8_t s) {
   return comPulso & (1u << s);
 }
 
-static bool iniciaPca() {
+#if AMZ_SAIDA_DIRETA
+// Sem pulso: pino em 0 ate o servo acordar. Nao ha barramento para falhar.
+static bool iniciaSaida() {
+  for (uint8_t c = 0; c < N_SERVOS; c++) {
+    pinMode(PINO_SERVO[c], OUTPUT);
+    digitalWrite(PINO_SERVO[c], LOW);
+  }
+  ledcLigado = 0;
+  comPulso   = 0;
+  return true;
+}
+#else
+static bool iniciaSaida() {
   Wire.beginTransmission(AMZ_PCA_ENDERECO);
   if (Wire.endTransmission() != 0) return false;
   pca.begin();
@@ -414,12 +451,13 @@ static bool iniciaPca() {
   comPulso = 0;
   return true;
 }
+#endif
 
 // Servo solto nao tem posicao conhecida. Ao acordar, recebe a CASA direto
 // (vai ate ela na velocidade dele - nao ha rampa possivel de onde nao se
 // sabe) e, dali, anda em rampa. So o servo pedido acorda.
 static void acorda(uint8_t s) {
-  if (temPulso(s) || !pcaOk) return;
+  if (temPulso(s) || !saidaOk) return;
   cursoAtual[s] = 0;
   escreveServo(s);
   comPulso |= (uint8_t)(1u << s);
@@ -451,7 +489,7 @@ static void tickServos() {
 
   // PCA ausente nao tenta de novo sozinho: medido em 12/11, cada tentativa
   // com o barramento ruim trava o loop por 1 s. Use `i2c`.
-  if (!pcaOk) return;
+  if (!saidaOk) return;
 
   for (uint8_t s = 0; s < N_SERVOS; s++) {
     if (!servoAtivo(s) || !temPulso(s)) continue;
@@ -487,6 +525,7 @@ static void tickMao() {
   fechadaAntes  = fechada;
 }
 
+#if !AMZ_SAIDA_DIRETA
 // --- diagnostico do barramento I2C ----------------------------------
 //
 // Endereco ausente num barramento saudavel devolve NACK (codigo 2) em
@@ -562,6 +601,29 @@ static void diagnosticoI2C() {
   if (!nSda || !nScl)
     Serial.println(F(">>> sem pull-up: VCC do PCA9685 no 3V3, GND comum, fio no pino certo?"));
 
+  // Curto entre as linhas e linha presa: puxa uma linha para 0 em dreno
+  // aberto (nunca forca 1, entao nao briga com curto) e le as duas.
+  bool curto = false;
+  for (uint8_t i = 0; i < 2; i++) {
+    const uint8_t puxa  = i ? AMZ_PINO_SCL : AMZ_PINO_SDA;
+    const uint8_t outra = i ? AMZ_PINO_SDA : AMZ_PINO_SCL;
+    pinMode(outra, INPUT);
+    pinMode(puxa, OUTPUT_OPEN_DRAIN);
+    digitalWrite(puxa, LOW);
+    delayMicroseconds(50);
+    const int propria = digitalRead(puxa), vizinha = digitalRead(outra);
+    digitalWrite(puxa, HIGH);
+    pinMode(puxa, INPUT);
+    Serial.printf("GPIO%u puxado a 0: ele le %d, GPIO%u le %d  (esperado 0 e 1)\n", puxa, propria,
+                  outra, vizinha);
+    if (propria)
+      Serial.printf(">>> GPIO%u nao desce: linha presa no VCC ou no V+ (solda encostando?)\n",
+                    puxa);
+    if (!vizinha) curto = true;
+  }
+  if (curto)
+    Serial.println(F(">>> SDA e SCL em curto entre si: solda em ponte ou fios encostando"));
+
   Serial.printf("I2C, SDA %d SCL %d:\n", AMZ_PINO_SDA, AMZ_PINO_SCL);
   const uint8_t normal = varreBarramento(AMZ_PINO_SDA, AMZ_PINO_SCL);
   if (!normal) Serial.println(F("    ninguem respondeu"));
@@ -575,6 +637,7 @@ static void diagnosticoI2C() {
   Wire.begin(AMZ_PINO_SDA, AMZ_PINO_SCL, AMZ_I2C_HZ);
   Wire.setTimeOut(20);
 }
+#endif  // !AMZ_SAIDA_DIRETA
 
 // =====================================================================
 //  Avisos (eventos da tarefa) -> serial e pagina
@@ -673,12 +736,16 @@ static const char* podeMover() {
   // ligado ou consertado depois do boot). No maximo uma vez a cada 3 s:
   // com o barramento ruim cada tentativa trava o loop por ~1 s (12/11).
   static uint32_t ultimaTentativaMs = 0;
-  if (!pcaOk && millis() - ultimaTentativaMs >= 3000) {
+  if (!saidaOk && millis() - ultimaTentativaMs >= 3000) {
     ultimaTentativaMs = millis();
-    pcaOk             = iniciaPca();
-    if (pcaOk) Serial.println(F("PCA9685 encontrado: controle manual ativo"));
+    saidaOk           = iniciaSaida();
+    if (saidaOk) Serial.println(F("PCA9685 encontrado: controle manual ativo"));
   }
-  if (!pcaOk) return "PCA9685 ausente: confira GND, VCC, SDA (GPIO6) e SCL (GPIO7)";
+#define AMZ_TXT_(x) #x
+#define AMZ_TXT(x)  AMZ_TXT_(x)
+  if (!saidaOk)
+    return "PCA9685 ausente: confira GND, VCC, SDA (GPIO" AMZ_TXT(
+        AMZ_PINO_SDA) ") e SCL (GPIO" AMZ_TXT(AMZ_PINO_SCL) ")";
   return nullptr;
 }
 
@@ -703,9 +770,9 @@ static void webDados() {
   const Publico& u = PUB;
   ADD("],\"lib\":%d,\"con\":%d,\"mao\":%d,\"liga\":%.1f,\"desl\":%.1f,\"sat\":%d,\"raw\":%d,"
       "\"det\":%d,\"pca\":%d,\"pul\":%d,\"ncon\":%lu,\"rej\":%lu,\"esp\":%lu,\"lim\":%.0f,",
-      u.liberada, u.contracao, u.fechada, u.liga, u.desliga, u.saturado, u.raw, u.detectando, pcaOk,
-      comPulso, (unsigned long)u.contracoes, (unsigned long)u.rejeitadas, (unsigned long)u.espigoes,
-      limites.flexaoMax);
+      u.liberada, u.contracao, u.fechada, u.liga, u.desliga, u.saturado, u.raw, u.detectando,
+      saidaOk, comPulso, (unsigned long)u.contracoes, (unsigned long)u.rejeitadas,
+      (unsigned long)u.espigoes, limites.flexaoMax);
   ADD("\"sv\":[");
   for (uint8_t i = 0; i < N_SERVOS; i++) ADD("%s%.0f", i ? "," : "", cursoAtual[i]);
   ADD("],\"svl\":[");
@@ -814,10 +881,16 @@ static void tickPlotter() {
 }
 
 static void imprimeEstado() {
+#if AMZ_SAIDA_DIRETA
+  Serial.println(F("\n--- LimbIA / Amazing Hand (ESP32 + 8 MG90S direto nos pinos + MyoWare) ---"));
+  Serial.printf("MUSCULO %s   manual: sempre, devagar (%.0f graus/s)   servos: LEDC nos pinos\n",
+                PUB.liberada ? "LIBERADO" : "TRAVADO (calibre: cal)", AMZ_VEL_MANUAL_GRAUS_S);
+#else
   Serial.println(F("\n--- LimbIA / Amazing Hand (C3 + PCA9685 + 8 MG90S + MyoWare) ---"));
   Serial.printf("MUSCULO %s   manual: sempre, devagar (%.0f graus/s)   PCA9685: %s\n",
                 PUB.liberada ? "LIBERADO" : "TRAVADO (calibre: cal)", AMZ_VEL_MANUAL_GRAUS_S,
-                pcaOk ? "ok" : "AUSENTE");
+                saidaOk ? "ok" : "AUSENTE");
+#endif
   Serial.printf("Wi-Fi aberto \"%s\" canal %d: %s, IP %s, %u aparelho(s) conectado(s)\n",
                 AMZ_WIFI_SSID, AMZ_WIFI_CANAL, wifiOk ? "NO AR" : "FALHOU",
                 WiFi.softAPIP().toString().c_str(), (unsigned)WiFi.softAPgetStationNum());
@@ -825,18 +898,30 @@ static void imprimeEstado() {
                 PUB.detectando ? "detectando" : (PUB.raw ? "RAW" : "SIG/ENV"), PUB.liga,
                 PUB.desliga, PUB.teto, PUB.fechada ? "FECHADA" : "aberta");
   Serial.printf("limite de flexao %.0f (teto %.0f)\n", limites.flexaoMax, AMZ_FLEXAO_TETO);
+#if AMZ_SAIDA_DIRETA
+  const char* const ROTULO = "GPIO";
+#define AMZ_ONDE(s) PINO_SERVO[canalServo(s)]
+#else
+  const char* const ROTULO = "canal";
+#define AMZ_ONDE(s) canalServo(s)
+#endif
   for (uint8_t s = 0; s < N_SERVOS; s++) {
     if (temPulso(s))
-      Serial.printf("  servo %u %-11s canal %2u  %s  curso %3.0f -> %3.0f graus abs\n", s,
-                    NOME_SERVO[s], canalServo(s), servoAtivo(s) ? "ON " : "off", cursoAtual[s],
-                    grausServo(s, cursoAtual[s]));
+      Serial.printf("  servo %u %-11s %s %2u  %s  curso %3.0f -> %3.0f graus abs\n", s,
+                    NOME_SERVO[s], ROTULO, AMZ_ONDE(s), servoAtivo(s) ? "ON " : "off",
+                    cursoAtual[s], grausServo(s, cursoAtual[s]));
     else
-      Serial.printf("  servo %u %-11s canal %2u  %s  sem pulso (solto)\n", s, NOME_SERVO[s],
-                    canalServo(s), servoAtivo(s) ? "ON " : "off");
+      Serial.printf("  servo %u %-11s %s %2u  %s  sem pulso (solto)\n", s, NOME_SERVO[s], ROTULO,
+                    AMZ_ONDE(s), servoAtivo(s) ? "ON " : "off");
   }
+#if AMZ_SAIDA_DIRETA
+  Serial.println(
+      F("comandos: ? cal cancela abre fecha home servo lim centro inv dedos liga raw env auto t"));
+#else
   Serial.println(
       F("comandos: ? cal cancela abre fecha home servo lim centro inv dedos liga raw env "
         "auto i2c t"));
+#endif
 }
 
 static void executa(char* linha) {
@@ -885,7 +970,7 @@ static void executa(char* linha) {
       dedos[d].centroA = limita(atof(a2), AMZ_SERVO_MIN, AMZ_SERVO_MAX);
       dedos[d].centroB = limita(atof(a3), AMZ_SERVO_MIN, AMZ_SERVO_MAX);
       for (uint8_t s = 2 * d; s <= 2 * d + 1; s++)
-        if (pcaOk && temPulso(s)) escreveServo(s);
+        if (saidaOk && temPulso(s)) escreveServo(s);
       Serial.printf("dedo %d centro A %.0f B %.0f\n", d, dedos[d].centroA, dedos[d].centroB);
     }
   } else if (!strcmp(cmd, "inv") && a1) {
@@ -893,7 +978,7 @@ static void executa(char* linha) {
     if (d >= 0 && d < AMZ_N_DEDOS) {
       dedos[d].sentido = -dedos[d].sentido;
       for (uint8_t s = 2 * d; s <= 2 * d + 1; s++)
-        if (pcaOk && temPulso(s)) escreveServo(s);
+        if (saidaOk && temPulso(s)) escreveServo(s);
       Serial.printf("dedo %d sentido %+d\n", d, dedos[d].sentido);
     }
   } else if (!strcmp(cmd, "dedos") && a1) {
@@ -912,12 +997,14 @@ static void executa(char* linha) {
   } else if (!strcmp(cmd, "raw") || !strcmp(cmd, "env") || !strcmp(cmd, "auto")) {
     pede(CMD_ENTRADA, !strcmp(cmd, "raw") ? 1 : (!strcmp(cmd, "env") ? 0 : -1));
     Serial.println(F("entrada trocada: a mao TRAVA ate calibrar de novo"));
+#if !AMZ_SAIDA_DIRETA
   } else if (!strcmp(cmd, "i2c")) {
     diagnosticoI2C();
-    pcaOk = iniciaPca();
-    Serial.println(pcaOk ? F("PCA9685 ok (servos sem pulso ate alguem pedir movimento)")
-                         : F("PCA9685 continua ausente"));
-    if (pcaOk && PUB.liberada) autoHome(false);
+    saidaOk = iniciaSaida();
+    Serial.println(saidaOk ? F("PCA9685 ok (servos sem pulso ate alguem pedir movimento)")
+                           : F("PCA9685 continua ausente"));
+    if (saidaOk && PUB.liberada) autoHome(false);
+#endif
   } else if (!strcmp(cmd, "t")) {
     plotter = !plotter;
   } else {
@@ -973,9 +1060,11 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(AMZ_PINO_EMG, ADC_11db);
 
+#if !AMZ_SAIDA_DIRETA
   Wire.begin(AMZ_PINO_SDA, AMZ_PINO_SCL, AMZ_I2C_HZ);
   Wire.setTimeOut(20);
-  pcaOk = iniciaPca();  // nasce com os servos SEM pulso
+#endif
+  saidaOk = iniciaSaida();  // nasce com os servos SEM pulso
 
   filaCmd = xQueueCreate(8, sizeof(Comando));
   filaEv  = xQueueCreate(16, sizeof(Evento));
@@ -984,10 +1073,12 @@ void setup() {
 
   iniciaWifi();
   imprimeEstado();
-  if (!pcaOk)
-    Serial.println(
-        F("ERRO: PCA9685 nao responde em 0x40 (SDA 6, SCL 7). "
-          "Depois de conferir a fiacao: i2c"));
+#if !AMZ_SAIDA_DIRETA
+  if (!saidaOk)
+    Serial.printf(
+        "ERRO: PCA9685 nao responde em 0x40 (SDA %d, SCL %d). Depois de conferir a fiacao: i2c\n",
+        AMZ_PINO_SDA, AMZ_PINO_SCL);
+#endif
   Serial.println(F(">>> MAO TRAVADA: abra http://192.168.4.1 (rede LimbIA-mao) e calibre"));
 }
 

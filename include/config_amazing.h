@@ -4,11 +4,12 @@
 //  + MG90S + MyoWare. So numeros - a logica mora em limbia_paralelo e em
 //  src/main_amazing.cpp.
 //
-//  Ligacao (12/11/2026)
+//  Ligacao (30/11/2026: SDA e SCL trocados no codigo, para casar com a
+//  solda; o I2C do C3 sai em qualquer pino pela matriz de GPIO)
 //  --------------------
 //    C3 SuperMini   PCA9685    MyoWare
-//    GPIO6  ------- SDA
-//    GPIO7  ------- SCL
+//    GPIO7  ------- SDA
+//    GPIO6  ------- SCL
 //    GPIO3  -------------------- SIG (ou RAW)   ADC1_CH3
 //    3V3    ------- VCC  ------- +Vs
 //    GND    ------- GND  ------- GND
@@ -16,13 +17,34 @@
 //  V+ do PCA9685 (borne dos servos) vem de fonte EXTERNA de 5 V, com GND
 //  comum ao C3. Oito MG90S travados puxam mais de 5 A; o regulador de
 //  3V3 do C3 nao alimenta nem um.
+//
+//  Variante SEM PCA9685 (30/11/2026, ambiente amazing_esp32)
+//  ---------------------------------------------------------
+//  ESP32 DevKit V1 gera o pulso dos 8 servos no LEDC, direto nos pinos:
+//    GPIO16/17 indicador A/B   GPIO18/19 medio A/B
+//    GPIO21/22 anelar A/B      GPIO23/25 polegar A/B   (fio laranja)
+//    GPIO34 (ADC1) ---- MyoWare SIG     3V3 ---- MyoWare +Vs
+//    GND ---- MyoWare GND e GND da fonte dos servos
+//  Fio vermelho dos servos na fonte de 5 V EXTERNA, nunca na placa. So o
+//  GND e comum. Pinos longe dos de boot (0, 2, 5, 12, 15) e do 14, que
+//  solta pulso ao ligar.
 // =====================================================================
 #pragma once
 #include <stdint.h>
 
+// --- Saida dos servos ------------------------------------------------
+// 0 = PCA9685 no I2C (C3). 1 = LEDC direto nos pinos (ESP32 DevKit V1).
+#ifndef AMZ_SAIDA_DIRETA
+#define AMZ_SAIDA_DIRETA 0
+#endif
+// Pino de cada canal 0..7, na ordem dos canais de AMZ_DEDOS.
+#define AMZ_PINOS_SERVO {16, 17, 18, 19, 21, 22, 23, 25}
+// 16 bits a 50 Hz: passo de 0,3 us, ~0,03 grau no MG90S.
+#define AMZ_LEDC_BITS   16
+
 // --- I2C / PCA9685 ---------------------------------------------------
-#define AMZ_PINO_SDA         6
-#define AMZ_PINO_SCL         7
+#define AMZ_PINO_SDA         7
+#define AMZ_PINO_SCL         6
 #define AMZ_PCA_ENDERECO     0x40
 #define AMZ_I2C_HZ           400000
 // O cristal interno do PCA9685 nao e 25 MHz exato; 27 MHz e o valor que a
@@ -89,7 +111,11 @@ static const DedoConfig AMZ_DEDOS[AMZ_N_DEDOS] = {
 #define AMZ_TICK_SERVO_MS 20  // um passo por periodo de PWM
 
 // --- EMG (MyoWare) ---------------------------------------------------
-#define AMZ_PINO_EMG                 3  // ADC1_CH3 no C3
+#if AMZ_SAIDA_DIRETA
+#define AMZ_PINO_EMG 34  // ADC1_CH6 na ESP32 DevKit V1 (so entrada)
+#else
+#define AMZ_PINO_EMG 3  // ADC1_CH3 no C3
+#endif
 #define AMZ_EMG_FS_HZ                1000
 // A saida e detectada no inicio: RAW oscila em torno do meio da escala,
 // SIG/ENV fica perto de zero em repouso. Acima deste nivel medio, RAW.

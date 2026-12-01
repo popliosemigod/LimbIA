@@ -1214,6 +1214,10 @@ static void testeParalelo() {
   checa(fabsf(servoGrausParaUs(90, 500, 2400) - 1450) < eps, "90 graus = 1450 us");
   checa(usParaTicksPca(1500, 50) == 307, "1500 us = 307 ticks a 50 Hz");
   checa(usParaTicksPca(500, 50) == 102, "500 us = 102 ticks");
+  checa(usParaDuty(1500, 50, 16) == 4915 && usParaDuty(500, 50, 16) == 1638,
+        "LEDC 16 bits: 1500 us = 4915, 500 us = 1638");
+  checa(usParaDuty(1500, 50, 12) == usParaTicksPca(1500, 50), "LEDC 12 bits = conta do PCA");
+  checa(usParaDuty(30000, 50, 16) == 65535, "pulso maior que o periodo satura");
 
   // Rampa: nunca passa do alvo.
   checa(rampa(0, 90, 1.8f) == 1.8f && rampa(89, 90, 1.8f) == 90.0f, "rampa limita o passo");

@@ -87,6 +87,10 @@ float servoGrausParaUs(float graus, float usEm0, float usEm180);
 // Largura de pulso -> contagem do PCA9685 (12 bits por periodo).
 uint16_t usParaTicksPca(float us, float freqPwmHz);
 
+// Largura de pulso -> duty do LEDC da ESP32 com `bits` de resolucao
+// (servo ligado direto no pino, sem PCA9685). Satura em 2^bits - 1.
+uint32_t usParaDuty(float us, float freqPwmHz, uint8_t bits);
+
 // Aproxima `atual` de `alvo` em no maximo `passoMax`. Movimento gradual
 // sem bloquear: chamado uma vez por tick.
 float rampa(float atual, float alvo, float passoMax);

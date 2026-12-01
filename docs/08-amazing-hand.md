@@ -67,8 +67,8 @@ relação ao SCS0009: comando `inv <dedo>` no console, sem mexer em fio.
 
 | Pino do C3 | Vai para | Função |
 | --- | --- | --- |
-| **GPIO6** | PCA9685 **SDA** | dados I2C |
-| **GPIO7** | PCA9685 **SCL** | relógio I2C |
+| **GPIO7** | PCA9685 **SDA** | dados I2C (trocado no código em 30/11 para casar com a solda) |
+| **GPIO6** | PCA9685 **SCL** | relógio I2C |
 | **GPIO3** (ADC1_CH3) | MyoWare **SIG** (ou RAW) | sinal do músculo |
 | **3V3** | PCA9685 **VCC** e MyoWare **+Vs** | alimentação lógica |
 | **GND** | PCA9685 **GND**, MyoWare **GND** e **GND da fonte de 5 V** | terra comum |
@@ -107,6 +107,38 @@ saídas. Quem garante que nada se move no boot é o firmware, com as saídas em
 regra do Amazing Hand, acima). Se um dedo **estender** quando deveria fletir, o
 comando é `inv <dedo>` no console, sem mexer em fio. Se ele **torcer para o
 lado**, os dois servos do par estão trocados de canal.
+
+## Variante sem PCA9685: ESP32 DevKit V1 (30/11/2026)
+
+O I2C da C3 travou a bancada por semanas: timeout em todas as sondas e, em
+30/11, o GPIO7 preso em nível alto (puxado a 0, continua lendo 1). Em vez de
+caçar o defeito, a mão ganhou uma segunda saída: a **ESP32 DevKit V1** gera o
+pulso dos 8 servos no **LEDC**, direto nos pinos, sem barramento nenhum.
+Ambiente `amazing_esp32`, chave `AMZ_SAIDA_DIRETA=1`. O resto do firmware é o
+mesmo (filtro, calibração, trava, página, console).
+
+| ESP32 DevKit V1 | Vai para |
+| --- | --- |
+| GPIO16 / GPIO17 | indicador A / B (fio laranja) |
+| GPIO18 / GPIO19 | médio A / B |
+| GPIO21 / GPIO22 | anelar A / B |
+| GPIO23 / GPIO25 | polegar A / B |
+| GPIO34 (ADC1) | MyoWare SIG |
+| 3V3 | MyoWare +Vs |
+| GND | MyoWare GND **e GND da fonte dos servos** |
+
+- **Fio vermelho dos servos na fonte de 5 V externa**, nunca na placa. Só o
+  GND é comum: sem ele, o servo não entende o pulso.
+- Pinos longe dos de boot (0, 2, 5, 12, 15) e do 14, que solta pulso ao ligar.
+- **No boot os 8 pinos ficam em 0**, sem pulso: o mesmo "full off" do PCA. O
+  canal do LEDC só é ligado ao pino quando o servo acorda.
+- PWM de 50 Hz com 16 bits: passo de 0,3 µs, ~0,03° no MG90S.
+- O sinal de 3,3 V aciona o MG90S.
+- Não existe o comando `i2c` nesta versão.
+
+```powershell
+pio run -e amazing_esp32 -t upload
+```
 
 ## Limites da fase 1
 

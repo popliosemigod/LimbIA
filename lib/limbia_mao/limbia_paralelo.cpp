@@ -41,6 +41,14 @@ uint16_t usParaTicksPca(float us, float freqPwmHz) {
   return (uint16_t)t;
 }
 
+uint32_t usParaDuty(float us, float freqPwmHz, uint8_t bits) {
+  const float maximo = (float)((1UL << bits) - 1);
+  float d            = us * freqPwmHz / 1e6f * (maximo + 1.0f) + 0.5f;
+  if (d < 0) d = 0;
+  if (d > maximo) d = maximo;
+  return (uint32_t)d;
+}
+
 float rampa(float atual, float alvo, float passoMax) {
   const float d = alvo - atual;
   if (d > passoMax) return atual + passoMax;

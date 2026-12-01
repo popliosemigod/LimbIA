@@ -100,8 +100,10 @@ medido ao lado do previsto.
 ## O hardware da bancada (desde 12/11/2026)
 
 A versão que está dando certo é a **Amazing Hand** (Pollen Robotics) com **oito
-MG90S** num **PCA9685**, dois servos por dedo, e um **MyoWare** numa **ESP32-C3
-SuperMini**. Uma placa só, ambiente `amazing_c3`. Tudo em
+MG90S**, dois servos por dedo, e um **MyoWare**. Desde 30/11/2026 ela roda numa
+**ESP32 DevKit V1 sem PCA9685**: o pulso sai do LEDC direto nos GPIO 16, 17,
+18, 19, 21, 22, 23 e 25, e o MyoWare entra no GPIO34. Ambiente
+`amazing_esp32` (`AMZ_SAIDA_DIRETA=1`). Tudo em
 [`docs/08-amazing-hand.md`](docs/08-amazing-hand.md); o README do GitHub fala
 desta versão e só menciona as anteriores.
 
@@ -109,8 +111,11 @@ desta versão e só menciona as anteriores.
   abdução. Mesmo ângulo nos dois torce o dedo.
 - **O músculo só comanda depois da calibração com prova.** O manual (página e
   console) vale sempre, devagar.
-- **O V+ do PCA9685 precisa de 5 V externos.** Sem eles, nada se move (foi o que
-  segurou a mão até 17/11).
+- **Servos com fonte de 5 V própria**, só o GND em comum com a placa. No boot
+  os pinos ficam em 0, sem pulso.
+- A variante anterior, **C3 + PCA9685** (`amazing_c3`), continua compilando. Ela
+  parou porque o I2C não respondeu: em 30/11, o GPIO7 da C3 estava preso em
+  nível alto.
 
 A versão anterior, de **duas placas** (mão LAD com motores DC, L293D e ACS712 na
 DevKit V1, EMG na C3, UDP entre elas), continua compilando (`esp32dev`, `emg`) e
@@ -119,8 +124,9 @@ bancada.
 
 ## Dívidas em aberto, e elas importam
 
-1. **A mão se moveu pela página em 17/11, mas nenhum ângulo foi medido** e
-   nenhum eletrodo comandou a mão. Não afirmar que o EMG move a mão.
+1. **A mão se moveu pela página em 17/11 (na C3), mas nenhum ângulo foi
+   medido**, nenhum servo foi ligado ainda na ESP32 e nenhum eletrodo comandou
+   a mão. Não afirmar que o EMG move a mão.
 2. **Sentido e centro de cada par A/B ainda não foram conferidos** no dedo
    montado. A regra dos dois servos foi deduzida dos gestos oficiais.
 3. **Os limiares de calibração do EMG vieram de sinal sintético** (separação
